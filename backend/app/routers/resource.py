@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
@@ -95,4 +96,18 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
     entry, message = service.run_action(entry_id, payload.action.strip())
+    return ActionResult(ok=entry is not None, message=message, entry=entry)
+
+
+class RelabelPayload(BaseModel):
+    label_id: int
+
+
+@router.post("/sample_submission/{entry_id}/relabel", response_model=ActionResult)
+def relabel_sample(entry_id: int, payload: RelabelPayload) -> ActionResult:
+    """待检样品换签：重新核对并固化新标签的签发引用凭证，历史报告与入库凭据不变。"""
+    service = require_service("sample_submission")
+    if not hasattr(service, "relabel"):
+        raise HTTPException(status_code=404, detail="该模块不支持换签")
+    entry, message = service.relabel(entry_id, payload.label_id)
     return ActionResult(ok=entry is not None, message=message, entry=entry)

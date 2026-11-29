@@ -139,48 +139,58 @@ class TestCrossModuleDataChain:
 
         entry, _ = label_svc.create_entry({
             "产品名称": "测试蜜", "配料表": "蜂蜜", "营养成分": "糖82g",
-            "关联灌装批次": 1
+            "关联灌装批次": 1, "小批代号": "F1-T"
         })
         assert entry is not None
 
         entry, missing = label_svc.create_entry({
             "产品名称": "测试蜜", "配料表": "蜂蜜", "营养成分": "糖82g",
-            "关联灌装批次": 99999
+            "关联灌装批次": 99999, "小批代号": "FX-T"
         })
         assert entry is None
 
     def test_quality_lab_requires_labels(self):
-        """质量检测必须在标签审核之后"""
+        """质量检测必须引用一次真实送检（送检时已校验标签凭证），不能只凭灌装编号登记"""
         qc_svc = service_for("quality_lab")
 
-        # 灌装批次1已有已确认标签，可以创建质量检测
-        entry, _ = qc_svc.create_entry({
+        # 缺少送检样品引用：必填校验直接拦截
+        entry, missing = qc_svc.create_entry({
             "检测项目": "水分", "标准限值": "20%", "实测数值": "17%",
             "关联灌装批次": 1
         })
-        assert entry is not None
+        assert entry is None
+        assert "关联送检样品" in missing
 
-        # 灌装批次99999没有标签
+        # 引用真实送检样品（样品1，已带凭证）可以登记，并固化小批与凭证快照
         entry, missing = qc_svc.create_entry({
             "检测项目": "水分", "标准限值": "20%", "实测数值": "17%",
-            "关联灌装批次": 99999
+            "关联灌装批次": 1, "关联送检样品": 1
+        })
+        assert entry is not None, f"应该成功创建: {missing}"
+        assert entry["送检小批"] == "F1-A"
+        assert entry["签发引用号"] == "LCR-1-V21"
+
+        # 灌装批次99999不存在
+        entry, missing = qc_svc.create_entry({
+            "检测项目": "水分", "标准限值": "20%", "实测数值": "17%",
+            "关联灌装批次": 99999, "关联送检样品": 1
         })
         assert entry is None
 
     def test_warehouse_requires_quality_passed(self):
-        """成品仓库入库必须质量检测通过"""
+        """成品仓库入库必须引用实测合格的送检小批，且凭证与报告一致"""
         wh_svc = service_for("warehouse_honey")
 
-        # 灌装批次1有已通过的质量检测
+        # 小批F1-A（样品1）已有已签发报告且样品已采用，可以入库
         entry, _ = wh_svc.create_entry({
             "入库温度": "22°C", "入库湿度": "55%", "存放区域": "A区",
-            "关联灌装批次": 1
+            "关联灌装批次": 1, "入库小批": "F1-A", "关联送检样品": 1
         })
         assert entry is not None
 
-        # 确认时检查质量检测通过
+        # 确认时检查质量检测通过且凭证一致
         ok, msg = wh_svc.validate_action(entry, "登记入库")
-        assert ok, f"有质检通过的入库应该通过: {msg}"
+        assert ok, f"有质检通过、凭证一致的入库应该通过: {msg}"
 
     def test_trace_honey_links_three_modules(self):
         """溯源记录关联蜂场、采收、灌装三个模块"""
@@ -347,26 +357,32 @@ class TestBusinessRules:
         assert "未找到有效的有机认证" in msg
 
     def test_quality_lab_block_on_missing_labels(self):
-        """质量检测确认时检查标签是否已审核"""
-        # 创建一个新的灌装批次无标签的
+        """无已审标签的灌装无法送检，自然也无法登记/签发检测报告"""
+        # 创建一个新的灌装批次，无任何标签
         fill_svc = service_for("filling_line")
         fill_entry, _ = fill_svc.create_entry({
             "瓶型规格": "测试", "灌装量": "500g", "封口方式": "旋盖",
             "关联调配批次": 1
         })
-
-        # 确认灌装
         fill_entry, _ = fill_svc.run_action(fill_entry["id"], "确认灌装")
 
-        # 现在创建质量检测，灌装批次无标签
+        # 送检受理即被拦截：没有已确认标签可固化签发凭证
+        sample_svc = service_for("sample_submission")
+        sample_entry, missing = sample_svc.create_entry({
+            "小批代号": "FX-A", "首检批次号": "FC-TEST-X",
+            "关联灌装批次": fill_entry["id"], "关联标签方案": 99999
+        })
+        assert sample_entry is None
+        assert missing[0]  # 返回明确的拦截原因
+
+        # 没有送检样品时，质量检测登记同样被拦截
         qc_svc = service_for("quality_lab")
         qc_entry, missing = qc_svc.create_entry({
             "检测项目": "水分", "标准限值": "20%", "实测数值": "17%",
-            "关联灌装批次": fill_entry["id"]
+            "关联灌装批次": fill_entry["id"], "关联送检样品": 99999
         })
-        # 创建时检查标签是否存在
         assert qc_entry is None
-        assert "尚未提交标签审核" in missing[0]
+        assert missing[0]
 
 
     def test_colony_apiary_consistency_in_migration(self):
@@ -456,9 +472,9 @@ class TestSeedDataIntegrity:
         all_modules = [
             "apiary_site", "colony", "migration", "floral_period",
             "disease_ctrl", "honey_extract", "filter_station", "concentrate",
-            "blending_honey", "filling_line", "label_design", "quality_lab",
-            "warehouse_honey", "trace_honey", "cert_organic", "shipment_honey",
-            "customer_fb", "equip_maint"
+            "blending_honey", "filling_line", "label_design", "sample_submission",
+            "quality_lab", "warehouse_honey", "trace_honey", "cert_organic",
+            "shipment_honey", "customer_fb", "equip_maint"
         ]
         for module in all_modules:
             rows = store.rows(module)

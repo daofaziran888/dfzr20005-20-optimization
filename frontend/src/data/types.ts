@@ -18,6 +18,8 @@ export type ModuleMeta = {
   actions: string[]
   actionTargets: Record<string, string>
   metrics: string[]
+  /** 系统生成字段（如签发引用号、取证快照）：列表展示但登记表单不要求手填。 */
+  readonlyFields?: string[]
 }
 
 export type PageResult = {
